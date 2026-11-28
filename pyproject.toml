@@ -8,7 +8,10 @@ version = "0.1.0"
 description = "Post-quantum countersignatures for AI agents."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["liboqs-python==0.16.0.2"]
+dependencies = ["liboqs-python==0.16.0.2", "mcp==2.3.0"]
+
+[project.scripts]
+quantersign = "quantersign.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "cryptography"]

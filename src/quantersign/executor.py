@@ -7,6 +7,7 @@ signature. So what runs is exactly what the user approved, nothing more.
 
 import inspect
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from .errors import Reason, Refused
@@ -32,16 +33,43 @@ class Executor:
         self.max_lifetime = max_lifetime_seconds
         self.clock_skew = clock_skew_seconds
         self.clock = clock
-        self._actions: dict[str, Callable[..., Any]] = {}
+        self._actions: dict[str, _Action] = {}
+
+    def register(
+        self,
+        name: str,
+        func: Optional[Callable[..., Any]] = None,
+        check_params: Optional[Callable[[dict], None]] = None,
+    ) -> None:
+        """Register an action.
+
+        check_params must raise ValueError or TypeError when parameters do not
+        fit. If it is left out, the parameters must match func's arguments.
+        """
+        if check_params is None:
+            if func is None:
+                raise ValueError("give func, check_params, or both")
+            check_params = _signature_check(func)
+        self._actions[name] = _Action(func, check_params)
 
     def action(self, name: str):
-        """Register a function as an action this executor can run."""
+        """Decorator form of register()."""
 
-        def register(func):
-            self._actions[name] = func
+        def decorate(func):
+            self.register(name, func)
             return func
 
-        return register
+        return decorate
+
+    def check_params(self, action: str, params: dict) -> None:
+        """Check parameters for an action before asking the user to sign them."""
+        registered = self._actions.get(action)
+        if registered is None:
+            raise Refused(Reason.UNKNOWN_ACTION, action)
+        try:
+            registered.check_params(params)
+        except (TypeError, ValueError) as e:
+            raise Refused(Reason.BAD_PARAMS, str(e)) from None
 
     def verify(self, signed: SignedIntent | str) -> Intent:
         """Check everything. Return the intent if it may run, raise Refused if not."""
@@ -87,16 +115,16 @@ class Executor:
             raise Refused(Reason.LIFETIME_TOO_LONG)
 
         # 6. Is it an action we offer, and may this key authorize it?
-        func = self._actions.get(intent.action)
-        if func is None:
+        registered = self._actions.get(intent.action)
+        if registered is None:
             raise Refused(Reason.UNKNOWN_ACTION, intent.action)
         if not trusted.allows(intent.action):
             raise Refused(Reason.ACTION_NOT_ALLOWED, f"{trusted.name} may not {intent.action}")
 
         # 7. Do the parameters fit the action exactly?
         try:
-            inspect.signature(func).bind(**intent.params)
-        except TypeError as e:
+            registered.check_params(intent.params)
+        except (TypeError, ValueError) as e:
             raise Refused(Reason.BAD_PARAMS, str(e)) from None
 
         # 8. Last, use up the nonce. Done last so a request that fails an
@@ -109,4 +137,22 @@ class Executor:
     def run(self, signed: SignedIntent | str) -> Any:
         """Verify, then run the action with the signed parameters."""
         intent = self.verify(signed)
-        return self._actions[intent.action](**intent.params)
+        func = self._actions[intent.action].func
+        if func is None:
+            raise RuntimeError(f"{intent.action} has no function to run, use verify() instead")
+        return func(**intent.params)
+
+
+@dataclass(frozen=True)
+class _Action:
+    func: Optional[Callable[..., Any]]
+    check_params: Callable[[dict], None]
+
+
+def _signature_check(func: Callable[..., Any]) -> Callable[[dict], None]:
+    signature = inspect.signature(func)
+
+    def check(params: dict) -> None:
+        signature.bind(**params)
+
+    return check

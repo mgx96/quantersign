@@ -1,0 +1,22 @@
+# The Quantersign gateway in front of the demo bank.
+# Agents connect to: quantersign gateway examples/bank/gateway.toml
+
+audience = "demo-bank-gateway"
+approval_timeout_seconds = 120   # how long a tool call waits for you to approve
+intent_ttl_seconds = 300         # how long an approval stays valid
+
+[[trusted_keys]]
+name = "my-device"
+public_key_file = "~/.quantersign/device.pub.json"
+
+[upstream]
+name = "bank"
+command = "python"
+args = ["bank_server.py"]
+unsigned_ok = ["get_balance"]    # reading the balance is harmless; everything else needs a signature
+
+# Only used with: quantersign gateway examples/bank/gateway.toml --http
+[http]
+host = "127.0.0.1"
+port = 8787
+allowed_hosts = []               # add your tunnel or server hostname here for cloud agents

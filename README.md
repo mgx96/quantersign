@@ -66,6 +66,58 @@ bank.run(signed.to_json())        # raises Refused(reason) if anything is off
 
 Run the full attack story with `python examples/agent_demo.py`.
 
+## Plugging it into any agent: the MCP gateway
+
+Most agents (Claude Code, Claude Desktop, Cursor and others) call tools over MCP. The gateway sits between the agent and a real MCP tool server. The agent sees the same tools, but every guarded call needs your signature first. Neither the agent nor the tool server needs any change.
+
+```
+  agent  --->  quantersign gateway  --->  real tool server (bank, email, ...)
+                      |
+                      +--->  approval queue  <---  you: quantersign approve
+```
+
+1. The agent calls a guarded tool, for example `transfer`.
+2. The gateway turns the call into an intent and puts it in the approval queue.
+3. You run `quantersign approve` in your own terminal, read the action and sign it.
+4. The gateway verifies your signature and calls the real tool with the signed parameters only. If you take longer than the wait time, the agent gets a request id and calls again with `_quantersign` set to it.
+
+Try it with the demo bank in Claude Code:
+
+```bash
+quantersign keygen
+```
+
+```bash
+claude mcp add demo-bank -- "$PWD/.venv/bin/quantersign" gateway "$PWD/examples/bank/gateway.toml"
+```
+
+Then ask Claude to pay $100 to City Power, and approve it in another terminal:
+
+```bash
+quantersign approve
+```
+
+### Cloud agents: HTTP mode
+
+Local agents start the gateway as a program. Cloud agents (ChatGPT, Grok, and Claude, Gemini or OpenAI models called through their APIs) connect to a URL instead. For them, run the gateway over HTTP:
+
+```bash
+quantersign token
+```
+
+```bash
+quantersign gateway examples/bank/gateway.toml --http
+```
+
+It listens on `http://127.0.0.1:8787/mcp`. Every request must carry the header `Authorization: Bearer <token>`, or it is refused before it reaches the gateway. The token decides who may talk to the gateway. Your signature still decides what may run, so even an agent with the token cannot move money without you.
+
+A cloud agent cannot reach `127.0.0.1` on your laptop. To use it from the cloud, put the gateway behind an HTTPS address (a tunnel or a server) and add that hostname to `allowed_hosts` in the `[http]` section. Requests naming any other hostname are refused, which blocks DNS rebinding attacks from web pages.
+
+Two rules make this safe:
+
+- **The agent must only reach the tool server through the gateway.** If it can call the bank directly, the gateway protects nothing.
+- **The signing key must live where the agent cannot reach it.** `quantersign approve` refuses to run without a real terminal, which stops an agent from running it, but on one laptop that is only a speed bump. The real boundary is a separate device, which is the next milestone.
+
 ## Why ML-DSA-44 is the default
 
 | Algorithm | Post-quantum | Public key | Signature | Sign | Verify |
@@ -100,8 +152,14 @@ src/quantersign/
   nonces.py      remembers used nonces (memory or SQLite)
   executor.py    the eight checks, then runs the action
   errors.py      every refusal reason
-tests/           one test per attack
-examples/        agent_demo.py
+  approvals.py   the queue where proposed intents wait for you
+  gateway.py     the MCP gateway
+  gateway_runner.py   start the gateway over stdio or HTTP (with token check)
+  config.py      the gateway TOML file
+  cli.py         the quantersign command
+  describe.py    shows an intent in plain words before you sign
+tests/           one test per attack, plus the gateway end to end over stdio and HTTP
+examples/        agent_demo.py, bank/ (demo bank server and gateway config)
 benchmarks/      sizes.py, speed.py
 experiments/     the first scripts from Milestones 1 and 2
 ```
@@ -121,7 +179,7 @@ liboqs must be installed (`brew install liboqs`). Quantersign finds Homebrew's c
 ## Roadmap
 
 1. Core SDK: intents, signing, executor. Done.
-2. MCP gateway: wrap any agent's tools so calls without a valid signed intent are refused, with no change to the agent.
-3. Approver: a small app or web page where the user sees and signs proposed intents.
+2. MCP gateway: wrap any agent's tools so calls without a valid signed intent are refused, with no change to the agent. Done.
+3. Approver on a separate device: a phone app or web page where the user sees and signs proposed intents, so the key never sits next to the agent.
 4. Delegation and countersignatures: the user signs a bounded mandate ("up to $500 per day to these payees"), agents countersign each hop for an audit trail.
 5. Website explaining the problem, the solution and the algorithm choice.
