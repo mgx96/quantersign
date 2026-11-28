@@ -1,7 +1,7 @@
 import oqs
 
-data = "Send 100kr to Malmö".encode("utf-8")
-tampered = "Send 100kr to Malmo".encode("utf-8")
+data = "Send $100 to Malmö".encode("utf-8")
+tampered = "Send $100 to Malmo".encode("utf-8")
 
 with oqs.Signature("ML-DSA-44") as signer:
     public_key = signer.generate_keypair()

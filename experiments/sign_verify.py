@@ -10,13 +10,13 @@ def is_valid(public_key, signature, data):
     return True
 
 
-message = "Send 100kr to Malmö"
+message = "Send $100 to Malmö"
 data = message.encode()
 private_key = Ed25519PrivateKey.generate()
 public_key = private_key.public_key()
 signature = private_key.sign(data)
 
-tampered = "Send 100kr to Malmo".encode()
+tampered = "Send $100 to Malmo".encode()
 
 print(is_valid(public_key, signature, data))
 print(is_valid(public_key, signature, tampered))

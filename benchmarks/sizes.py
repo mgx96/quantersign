@@ -10,7 +10,7 @@ def print_signature_details(algorithm, public_key, signature, valid):
 
 
 algorithms = ["ML-DSA-44", "SLH_DSA_PURE_SHA2_128S", "Falcon-512"]
-message = "Send 100kr to Malmö".encode("utf-8")
+message = "Send $100 to Malmö".encode("utf-8")
 
 for algo in algorithms:
     with oqs.Signature(algo) as signer:

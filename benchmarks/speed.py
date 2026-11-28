@@ -3,7 +3,7 @@ import oqs
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 N = 50
-message = "Send 100kr to Malmö".encode("utf-8")
+message = "Send $100 to Malmö".encode("utf-8")
 algorithms = ["ML-DSA-44", "SLH_DSA_PURE_SHA2_128S", "Falcon-512"]
 
 for algo in algorithms:
