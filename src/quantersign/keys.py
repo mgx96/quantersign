@@ -10,7 +10,8 @@ from pathlib import Path
 from ._oqs import oqs
 from .algorithms import DEFAULT_ALGORITHM, check_algorithm
 from .intent import Intent
-from .signed import SignedIntent
+from .mandate import Mandate
+from .signed import Countersignature, SignedIntent, SignedMandate
 
 
 def key_id_for(algorithm: str, public_key: bytes) -> str:
@@ -61,10 +62,28 @@ class SigningKey:
     def key_id(self) -> str:
         return self.public_key.key_id
 
-    def sign(self, intent: Intent) -> SignedIntent:
+    def sign_bytes(self, message: bytes) -> bytes:
         with oqs.Signature(self.algorithm, secret_key=self._secret_key) as signer:
-            signature = signer.sign(intent.signing_bytes())
-        return SignedIntent(intent, self.algorithm, self.key_id, signature)
+            return signer.sign(message)
+
+    def sign(self, intent: Intent, mandate: "SignedMandate | None" = None) -> SignedIntent:
+        """Sign one intent. An agent acting under a mandate passes the mandate along."""
+        return SignedIntent(intent, self.algorithm, self.key_id, self.sign_bytes(intent.signing_bytes()), mandate)
+
+    def sign_mandate(self, mandate: Mandate) -> SignedMandate:
+        return SignedMandate(mandate, self.algorithm, self.key_id, self.sign_bytes(mandate.signing_bytes()))
+
+    def countersign(self, signed: SignedIntent) -> SignedIntent:
+        """Add this agent's countersignature: "I passed this on." Returns a new SignedIntent."""
+        position = len(signed.countersignatures)
+        note = Countersignature(self.algorithm, self.public_key.key_bytes,
+                                self.sign_bytes(signed.countersign_bytes(position)))
+        return SignedIntent(signed.intent, signed.algorithm, signed.key_id, signed.signature,
+                            signed.mandate, signed.countersignatures + (note,))
+
+    def as_delegate(self) -> dict:
+        """How a mandate names this key as the one agent allowed to use it."""
+        return self.public_key.to_dict()
 
     def save(self, path: str | os.PathLike) -> None:
         """Write the key to a file only this user can read.

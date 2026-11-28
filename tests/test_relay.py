@@ -145,3 +145,31 @@ def test_only_phone_algorithms_can_pair(env):
         "code": code, "algorithm": "ML-DSA-44",
         "public_key": base64.b64encode(laptop_key.public_key.key_bytes).decode()})
     assert response.status_code == 400
+
+
+def test_phone_approves_a_mandate(tmp_path, phone_key):
+    from quantersign.mandate import MANDATE_DOMAIN, Mandate
+    from quantersign.mandate_store import MandateStore
+
+    queue = ApprovalQueue(str(tmp_path / "q.db"))
+    registry = DeviceRegistry(str(tmp_path / "d.db"))
+    mandates = MandateStore(str(tmp_path / "m.db"))
+    app = build_relay(queue, registry, mandates)
+    mandate = Mandate.create("gw", {"bank.transfer": {"params": {"to": {"equals": "City Power"},
+                                     "currency": {"equals": "USD"}, "amount": {"max": 20000}}}})
+    queue.submit(mandate)
+    _, token = pair(app, registry, phone_key)
+
+    item = call(app, "GET", "/v1/pending", token).json()["requests"][0]
+    assert item["kind"] == "mandate"
+    raw = base64.b64decode(item["mandate"])
+
+    from quantersign._oqs import oqs
+    with oqs.Signature("ML-DSA-65", secret_key=phone_key._secret_key) as s:
+        wrong_domain = s.sign(DOMAIN + raw)       # an intent-style signature must not work
+        right = s.sign(MANDATE_DOMAIN + raw)
+    bad = call(app, "POST", "/v1/approve", token, {"id": item["id"], "signature": base64.b64encode(wrong_domain).decode()})
+    assert bad.status_code == 400
+    good = call(app, "POST", "/v1/approve", token, {"id": item["id"], "signature": base64.b64encode(right).decode()})
+    assert good.status_code == 200
+    assert [m.id for m in mandates.active("gw")] == [mandate.id]

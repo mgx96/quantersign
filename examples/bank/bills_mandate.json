@@ -1,0 +1,14 @@
+{
+  "audience": "demo-bank-gateway",
+  "days": 30,
+  "actions": {
+    "bank.transfer": {
+      "params": {
+        "to": {"one_of": ["City Power", "Acme Rentals"]},
+        "currency": {"equals": "USD"},
+        "amount": {"min": 1, "max": 20000}
+      },
+      "daily_budget": {"param": "amount", "max": 50000}
+    }
+  }
+}

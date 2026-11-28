@@ -8,10 +8,12 @@ the user's signature before it is passed on.
                     |
                     +--> approval queue <--- user's approver
 
-When the agent calls a guarded tool without a signature, the gateway turns
-the call into an Intent, puts it in the approval queue and waits. Once the
-user signs, the gateway verifies the signature like any executor and calls the
-real tool with the signed parameters only.
+When the agent calls a guarded tool without a signature, the gateway first
+looks for a standing permission (mandate) the user signed that covers the call.
+If one does, and its daily budget allows it, the call goes through at once.
+Otherwise the gateway turns the call into an Intent, puts it in the approval
+queue and waits. Once the user signs, the gateway verifies the signature like
+any executor and calls the real tool with the signed parameters only.
 """
 
 import json
@@ -26,6 +28,7 @@ from .approvals import APPROVED, REJECTED, ApprovalQueue
 from .errors import Refused
 from .executor import Executor
 from .intent import Intent
+from .mandate import RuleViolation
 from .signed import SignedIntent
 
 # The extra argument an agent may add to a guarded call: either the id of an
@@ -93,6 +96,9 @@ class Gateway:
 
         token = args.pop(SIGNATURE_ARG, None)
         if token is None:
+            covered = await self._try_mandates(name, args)
+            if covered is not None:
+                return covered
             signed_or_message = await self._request_approval(name, args)
         else:
             signed_or_message = self._load_signed(token, args)
@@ -111,6 +117,26 @@ class Gateway:
         return await self.upstream.call_tool(name, intent.params)
 
     # --- helpers ----------------------------------------------------------
+
+    async def _try_mandates(self, name: str, args: dict) -> Optional[types.CallToolResult]:
+        """Run the call under a stored mandate if one covers it. None if none does."""
+        action = self.action_name(name)
+        for mandate in self.executor.mandates.active(self.executor.audience, int(self.executor.clock())):
+            try:
+                mandate.mandate.check(action, args)
+            except (RuleViolation, TypeError, ValueError):
+                continue  # this mandate does not cover the call; try the next one
+            try:
+                intent = Intent.create(action, args, audience=self.executor.audience, ttl_seconds=self.intent_ttl)
+                intent = self.executor.verify_under_mandate(intent, mandate)
+            except (Refused, TypeError):
+                continue  # for example the budget is used up: fall back to asking the user
+            result = await self.upstream.call_tool(name, intent.params)
+            note = types.TextContent(
+                type="text", text=f"(Approved by your standing permission {mandate.id}, no prompt needed.)"
+            )
+            return result.model_copy(update={"content": list(result.content) + [note]})
+        return None
 
     def _exported(self, tool: types.Tool) -> types.Tool:
         """The tool as the agent sees it."""

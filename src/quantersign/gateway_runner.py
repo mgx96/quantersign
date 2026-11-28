@@ -19,11 +19,13 @@ from mcp.server.stdio import stdio_server
 from mcp.server.transport_security import TransportSecuritySettings
 
 from .approvals import ApprovalQueue
+from .audit import AuditLog
 from .config import GatewayConfig
 from .devices import DeviceRegistry
 from .executor import Executor
 from .gateway import Gateway
 from .keys import PublicKey
+from .mandate_store import MandateStore
 from .nonces import SqliteNonceStore
 from .trust import CombinedTrust, TrustStore
 
@@ -49,6 +51,8 @@ async def open_gateway(config: GatewayConfig) -> AsyncIterator[Gateway]:
         # Trust keys listed in the config file, plus phones paired with `quantersign pair`.
         trust=CombinedTrust(build_trust(config), DeviceRegistry(str(config.state_dir / "devices.db"))),
         nonces=SqliteNonceStore(str(config.state_dir / "nonces.db")),
+        mandates=MandateStore(str(config.state_dir / "mandates.db")),
+        audit=AuditLog(str(config.state_dir / "audit.jsonl")),
         max_lifetime_seconds=max(900, config.intent_ttl_seconds),
     )
     approvals = ApprovalQueue(str(config.state_dir / "approvals.db"))

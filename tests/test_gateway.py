@@ -178,3 +178,41 @@ async def test_bad_params_never_reach_the_user(setup):
         assert result.is_error and "bad_params" in text(result), text(result)
     assert queue.pending() == []
     await close(agent, up)
+
+
+async def test_mandate_lets_small_bills_through_without_asking(setup, device_key):
+    from quantersign.mandate import Mandate
+
+    executor, queue = setup
+    rules = {"bank.transfer": {
+        "params": {"to": {"one_of": ["City Power"]}, "currency": {"equals": "USD"}, "amount": {"max": 20000}},
+        "daily_budget": {"param": "amount", "max": 30000}}}
+    executor.mandates.add(device_key.sign_mandate(Mandate.create("bank-gateway", rules)))
+    agent, up = await connect(setup)
+
+    first = await agent.call_tool("transfer", {"amount": 20000, "currency": "USD", "to": "City Power"})
+    assert not first.is_error and "standing permission" in first.content[-1].text
+
+    # Over the daily budget: falls back to asking the user.
+    second = await agent.call_tool("transfer", {"amount": 20000, "currency": "USD", "to": "City Power"})
+    assert second.is_error and "Approval required" in text(second)
+
+    # Outside the rules (other payee): asks the user too.
+    third = await agent.call_tool("transfer", {"amount": 100, "currency": "USD", "to": "Mallory"})
+    assert third.is_error and "Approval required" in text(third)
+
+    assert bank_server.balance_cents == 1_000_000 - 20000
+    await close(agent, up)
+
+
+async def test_forged_mandate_in_store_is_ignored(setup):
+    from quantersign.mandate import Mandate
+
+    executor, queue = setup
+    rules = {"bank.transfer": {"params": {"to": {"any": True}, "currency": {"any": True}, "amount": {"any": True}}}}
+    executor.mandates.add(SigningKey.generate().sign_mandate(Mandate.create("bank-gateway", rules)))
+    agent, up = await connect(setup)
+    result = await agent.call_tool("transfer", {"amount": 900000, "currency": "USD", "to": "Mallory"})
+    assert result.is_error and "Approval required" in text(result)
+    assert bank_server.balance_cents == 1_000_000
+    await close(agent, up)

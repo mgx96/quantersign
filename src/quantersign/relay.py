@@ -10,7 +10,7 @@ so a broken or hostile relay can delay approvals but never fake one.
 Endpoints (all JSON; all but /pair need `Authorization: Bearer <device token>`):
     POST /v1/pair      {code, name, algorithm, public_key}  -> {token, key_id}
     GET  /v1/device                                          -> {key_id, name, status}
-    GET  /v1/pending                                         -> {requests: [{id, intent}]}
+    GET  /v1/pending                                         -> {requests: [{id, kind, intent | mandate}]}
     POST /v1/approve   {id, signature}
     POST /v1/reject    {id}
 """
@@ -24,17 +24,18 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .algorithms import check_algorithm
-from .approvals import ApprovalQueue
+from .approvals import INTENT, MANDATE, ApprovalQueue
 from .canonical import canonical_bytes
 from .devices import CONFIRMED, DeviceRegistry, PairingError
 from .keys import PublicKey
-from .signed import SignedIntent
+from .mandate_store import MandateStore
+from .signed import SignedIntent, SignedMandate
 
 # The phone's Secure Enclave offers ML-DSA-65, so that is what phones pair with.
 PHONE_ALGORITHMS = {"ML-DSA-65", "ML-DSA-87"}
 
 
-def build_relay(queue: ApprovalQueue, registry: DeviceRegistry) -> Starlette:
+def build_relay(queue: ApprovalQueue, registry: DeviceRegistry, mandates: MandateStore | None = None) -> Starlette:
     def error(status: int, message: str) -> JSONResponse:
         return JSONResponse({"error": message}, status_code=status)
 
@@ -78,13 +79,13 @@ def build_relay(queue: ApprovalQueue, registry: DeviceRegistry) -> Starlette:
         now = time.time()
         requests = []
         for item in queue.pending():
-            if item.intent.expires_at <= now:
-                queue.reject(item.intent.id)
+            if item.kind == INTENT and item.intent.expires_at <= now:
+                queue.reject(item.id)
                 continue
             # Send the exact canonical bytes. The phone parses them, shows them,
             # re-encodes what it showed, and signs only if the bytes match.
-            raw = canonical_bytes(item.intent.to_dict())
-            requests.append({"id": item.intent.id, "intent": base64.b64encode(raw).decode()})
+            raw = base64.b64encode(canonical_bytes(item.item.to_dict())).decode()
+            requests.append({"id": item.id, "kind": item.kind, item.kind: raw})
         return JSONResponse({"requests": requests, "server_time": int(now)})
 
     async def approve(request: Request):
@@ -99,14 +100,19 @@ def build_relay(queue: ApprovalQueue, registry: DeviceRegistry) -> Starlette:
             signature = base64.b64decode(str(data.get("signature")), validate=True)
         except ValueError:
             return error(400, "signature must be base64")
-        signed = SignedIntent(item.intent, found.public_key.algorithm, found.key_id, signature)
+        if item.kind == MANDATE:
+            signed = SignedMandate(item.mandate, found.public_key.algorithm, found.key_id, signature)
+        else:
+            signed = SignedIntent(item.intent, found.public_key.algorithm, found.key_id, signature)
         try:
-            valid = found.public_key.verify(item.intent.signing_bytes(), signature)
+            valid = found.public_key.verify(item.item.signing_bytes(), signature)
         except (TypeError, ValueError):
             valid = False
         if not valid:
             return error(400, "signature does not match this request")
         queue.approve(signed)
+        if item.kind == MANDATE and mandates is not None:
+            mandates.add(signed)
         return JSONResponse({"ok": True})
 
     async def reject(request: Request):

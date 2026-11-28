@@ -33,7 +33,8 @@ public enum RelayError: Error, CustomStringConvertible {
 
 public struct RelayRequest: Sendable {
     public let id: String
-    public let intent: Data
+    public let kind: String   // "intent" or "mandate"
+    public let payload: Data  // the canonical bytes to show and sign
 }
 
 public struct RelayClient: Sendable {
@@ -66,9 +67,10 @@ public struct RelayClient: Sendable {
             throw RelayError.badResponse
         }
         return list.compactMap { item in
-            guard let id = item["id"] as? String, let b64 = item["intent"] as? String,
+            let kind = item["kind"] as? String ?? "intent"
+            guard let id = item["id"] as? String, let b64 = item[kind] as? String,
                   let data = Data(base64Encoded: b64) else { return nil }
-            return RelayRequest(id: id, intent: data)
+            return RelayRequest(id: id, kind: kind, payload: data)
         }
     }
 

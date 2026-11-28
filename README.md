@@ -143,6 +143,45 @@ To run it, open `approver-ios/Approver.xcodeproj` in Xcode and pick a destinatio
 - **Your iPhone (iOS 26 or later):** choose your Apple ID under Signing & Capabilities, connect the phone, and press Run.
 - **Simulator:** works too, but it has no Secure Enclave, so the app uses a software key there and says so on screen.
 
+## Standing permissions (mandates) and agent hops
+
+Approving every $20 bill gets tiring, and tired people approve anything. A mandate is a standing permission you sign once, with limits:
+
+```
+STANDING PERMISSION (agents may act without asking you, within these limits)
+For:      demo-bank-gateway
+Who:      any agent connected to it
+May:      bank.transfer
+  to:       one of City Power, Acme Rentals
+  currency: exactly USD
+  amount:   at least $0.01 USD, at most $200.00 USD each
+  per day:  at most $500.00 USD in total
+Until:    2026-12-28 (30 days)
+```
+
+- **Deny by default.** Every parameter must be named in the rule, or the action does not fit. `{"any": true}` allows anything on purpose, and the approver app warns about it.
+- **Budgets are counted by the executor**, in one database transaction, so two requests at the same moment cannot both squeeze under the limit.
+- **The gateway checks mandates first.** If one covers a call and the budget allows it, the call goes through with no prompt. Otherwise you get asked as before.
+- **Revoke at any time** with `quantersign mandate revoke ID`. It takes effect on the next request.
+- **A mandate can name one agent.** That agent signs each intent with its own key and carries the mandate along, through any number of hops. Another agent holding the same mandate gets nothing.
+- **Different labels for different signatures.** Intents, mandates and countersignatures are each signed with their own domain label, so a signature on one can never be passed off as another.
+
+Agents that pass an intent along can **countersign** it: "I handled this." Each countersignature covers the intent and every hop before it, so hops cannot be reordered or removed from the middle. They authorize nothing; they are the audit trail.
+
+Every decision goes to `audit.jsonl`, with the complete signed intent and mandate for accepted ones. Anyone can check these records again years later, which is exactly why the signatures need to be post-quantum.
+
+Try it:
+
+```bash
+python examples/mandate_demo.py
+```
+
+```bash
+quantersign mandate propose examples/bank/bills_mandate.json
+```
+
+Then approve it on your phone, and `quantersign mandate list` shows it with today's spending.
+
 ## Why ML-DSA-44 is the default
 
 | Algorithm | Post-quantum | Public key | Signature | Sign | Verify |
@@ -185,11 +224,14 @@ src/quantersign/
   describe.py    shows an intent in plain words before you sign
   devices.py     paired phones and pairing codes
   relay.py       the Wi-Fi API the phone talks to
+  mandate.py     standing permissions and their rules
+  mandate_store.py   stored mandates, revocations and daily spending
+  audit.py       the audit log
 approver-ios/
   Approver/      the iPhone and Mac app (SwiftUI, Secure Enclave, Face ID / Touch ID)
   QuantersignKit/  the app's core: canonical bytes, display, signing, relay client
 tests/           one test per attack, the gateway over stdio and HTTP, and Python vs Swift byte checks
-examples/        agent_demo.py, bank/ (demo bank server and gateway config)
+examples/        agent_demo.py, mandate_demo.py, bank/ (demo bank server, gateway config, sample mandate)
 benchmarks/      sizes.py, speed.py
 experiments/     the first scripts from Milestones 1 and 2
 ```
@@ -211,5 +253,5 @@ liboqs must be installed (`brew install liboqs`). Quantersign finds Homebrew's c
 1. Core SDK: intents, signing, executor. Done.
 2. MCP gateway: wrap any agent's tools so calls without a valid signed intent are refused, with no change to the agent. Done.
 3. Approver on a separate device: an iPhone and Mac app with the key in the Secure Enclave and Face ID or Touch ID for every approval. The Mac version has paired for real; not yet run on a real iPhone.
-4. Delegation and countersignatures: the user signs a bounded mandate ("up to $500 per day to these payees"), agents countersign each hop for an audit trail.
+4. Delegation and countersignatures: the user signs a bounded mandate ("up to $500 per day to these payees"), agents countersign each hop for an audit trail. Done.
 5. Website explaining the problem, the solution and the algorithm choice.

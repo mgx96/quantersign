@@ -11,6 +11,9 @@
     quantersign pair                pair the Quantersign Approver app on your phone
     quantersign devices             list paired phones
     quantersign unpair KEY_ID       stop trusting a phone
+    quantersign mandate propose FILE   ask to approve a standing permission (see examples/bank/bills_mandate.json)
+    quantersign mandate list        show standing permissions and today's spending
+    quantersign mandate revoke ID   withdraw a standing permission at once
 """
 
 import argparse
@@ -24,13 +27,16 @@ from pathlib import Path
 from .algorithms import DEFAULT_ALGORITHM, SUPPORTED_ALGORITHMS
 from .approvals import ApprovalQueue
 from .config import GatewayConfig, home_dir
-from .describe import describe
+from .describe import describe, describe_mandate, usd
 from .devices import CONFIRMED, DeviceRegistry, fingerprint
 from .keys import SigningKey
+from .mandate import Mandate
+from .mandate_store import MandateStore
 
 KEY_FILE = "device.key"
 PUBLIC_KEY_FILE = "device.pub.json"
 QUEUE_FILE = "approvals.db"
+MANDATES_FILE = "mandates.db"
 DEVICES_FILE = "devices.db"
 RELAY_PORT = 8788
 
@@ -69,6 +75,14 @@ def main(argv=None) -> int:
 
     sub.add_parser("devices", help="list paired phones")
 
+    p = sub.add_parser("mandate", help="standing permissions with limits")
+    msub = p.add_subparsers(dest="mandate_command", required=True)
+    mp = msub.add_parser("propose", help="ask to approve a standing permission")
+    mp.add_argument("file", help='JSON: {"audience": ..., "days": 30, "actions": {...}}')
+    msub.add_parser("list", help="show standing permissions")
+    mr = msub.add_parser("revoke", help="withdraw a standing permission")
+    mr.add_argument("id")
+
     p = sub.add_parser("unpair", help="stop trusting a phone")
     p.add_argument("key_id")
 
@@ -96,6 +110,8 @@ def main(argv=None) -> int:
         ok = DeviceRegistry(str(home / DEVICES_FILE)).remove(args.key_id)
         print("Removed." if ok else "No such device.")
         return 0 if ok else 1
+    if args.command == "mandate":
+        return mandate_command(home, args)
     if args.command == "token":
         return make_token(home, args.force)
     if args.command == "gateway":
@@ -147,7 +163,7 @@ def pending(home: Path) -> int:
     if not requests:
         print("Nothing waiting for approval.")
     for request in requests:
-        print(describe(request.intent))
+        print(describe_mandate(request.mandate) if request.kind == "mandate" else describe(request.intent))
         print()
     return 0
 
@@ -156,7 +172,7 @@ def approve(home: Path, only_id: str | None) -> int:
     queue = ApprovalQueue(str(home / QUEUE_FILE))
     requests = queue.pending()
     if only_id:
-        requests = [r for r in requests if r.intent.id == only_id]
+        requests = [r for r in requests if r.id == only_id]
     if not requests:
         print("Nothing waiting for approval.")
         return 0
@@ -169,22 +185,61 @@ def approve(home: Path, only_id: str | None) -> int:
         return 1
 
     key = SigningKey.load(home / KEY_FILE)
+    mandates = MandateStore(str(home / MANDATES_FILE))
     with tty:
         for request in requests:
-            intent = request.intent
-            print("\n" + describe(intent))
-            if intent.expires_at <= time.time():
-                queue.reject(intent.id)
-                print("Expired, rejected.")
-                continue
+            if request.kind == "mandate":
+                print("\n" + describe_mandate(request.mandate))
+            else:
+                print("\n" + describe(request.intent))
+                if request.intent.expires_at <= time.time():
+                    queue.reject(request.id)
+                    print("Expired, rejected.")
+                    continue
             print("Approve and sign? [y/N] ", end="", flush=True)
             answer = tty.readline().strip().lower()
-            if answer == "y":
-                queue.approve(key.sign(intent))
-                print("Signed.")
-            else:
-                queue.reject(intent.id)
+            if answer != "y":
+                queue.reject(request.id)
                 print("Rejected.")
+            elif request.kind == "mandate":
+                signed = key.sign_mandate(request.mandate)
+                queue.approve(signed)
+                mandates.add(signed)
+                print("Signed. Agents may now act within these limits.")
+            else:
+                queue.approve(key.sign(request.intent))
+                print("Signed.")
+    return 0
+
+
+def mandate_command(home: Path, args) -> int:
+    mandates = MandateStore(str(home / MANDATES_FILE))
+    if args.mandate_command == "propose":
+        spec = json.loads(Path(args.file).read_text())
+        mandate = Mandate.create(spec["audience"], spec["actions"], days=int(spec.get("days", 30)),
+                                 delegate=spec.get("delegate"))
+        ApprovalQueue(str(home / QUEUE_FILE)).submit(mandate)
+        print(describe_mandate(mandate))
+        print("\nSent for approval. Approve it on your phone or with `quantersign approve`.")
+        return 0
+    if args.mandate_command == "revoke":
+        mandates.revoke(args.id)
+        print(f"Revoked {args.id}. Executors using this state folder refuse it from now on.")
+        return 0
+    found = mandates.all()
+    if not found:
+        print("No standing permissions.")
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    for signed, revoked in found:
+        print(describe_mandate(signed.mandate))
+        for action, rule in signed.mandate.actions.items():
+            budget = rule.get("daily_budget")
+            if budget:
+                spent = mandates.spent(signed.id, today)
+                text = usd(spent) if budget["param"] == "amount" else str(spent)
+                print(f"Spent today on {action}: {text}")
+        print("Status:   REVOKED" if revoked else "Status:   active")
+        print()
     return 0
 
 
@@ -193,7 +248,11 @@ def relay(home: Path, host: str, port: int) -> int:
 
     from .relay import build_relay
 
-    app = build_relay(ApprovalQueue(str(home / QUEUE_FILE)), DeviceRegistry(str(home / DEVICES_FILE)))
+    app = build_relay(
+        ApprovalQueue(str(home / QUEUE_FILE)),
+        DeviceRegistry(str(home / DEVICES_FILE)),
+        MandateStore(str(home / MANDATES_FILE)),
+    )
     print(f"Relay listening on port {port}. Phones on this Wi-Fi can reach it at {_lan_url(port)}")
     uvicorn.run(app, host=host, port=port, log_level="warning")
     return 0

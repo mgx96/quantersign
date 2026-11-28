@@ -1,8 +1,11 @@
-"""The approval queue: where proposed intents wait for the user.
+"""The approval queue: where proposals wait for the user.
 
-The gateway puts an intent here when an agent asks for a guarded action. The
-approver (for now the `quantersign approve` command, later a phone app) reads
-it, shows it to the user, and stores the signed intent back.
+Two kinds of proposal wait here:
+- an intent: one exact action, from the gateway when an agent asks for it
+- a mandate: a standing permission with limits, from `quantersign mandate propose`
+
+The approver (the phone or Mac app, or `quantersign approve`) shows each one,
+and stores the signed version back.
 
 The queue itself is not trusted. Whatever comes out of it is verified against
 the user's public key before anything runs, so someone who edits this file
@@ -17,19 +20,33 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .intent import Intent
-from .signed import SignedIntent
+from .mandate import Mandate
+from .signed import SignedIntent, SignedMandate
 
 PENDING = "pending"
 APPROVED = "approved"
 REJECTED = "rejected"
 
+INTENT = "intent"
+MANDATE = "mandate"
+
 
 @dataclass(frozen=True)
 class Request:
-    intent: Intent
+    kind: str
+    intent: Optional[Intent]
+    mandate: Optional[Mandate]
     status: str
-    signed: Optional[SignedIntent]
+    signed: Optional[SignedIntent | SignedMandate]
     created_at: int
+
+    @property
+    def id(self) -> str:
+        return (self.intent or self.mandate).id
+
+    @property
+    def item(self) -> Intent | Mandate:
+        return self.intent or self.mandate
 
 
 class ApprovalQueue:
@@ -44,35 +61,30 @@ class ApprovalQueue:
                    created_at INTEGER NOT NULL
                )"""
         )
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(approvals)")}
+        if "kind" not in columns:
+            self._db.execute(f"ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT '{INTENT}'")
         self._lock = threading.Lock()
 
-    def submit(self, intent: Intent) -> str:
+    def submit(self, item: Intent | Mandate) -> str:
+        kind = MANDATE if isinstance(item, Mandate) else INTENT
         with self._lock:
             self._db.execute(
-                "INSERT OR IGNORE INTO approvals VALUES (?, ?, ?, NULL, ?)",
-                (intent.id, _intent_json(intent), PENDING, int(time.time())),
+                "INSERT OR IGNORE INTO approvals (id, intent_json, status, signed_json, created_at, kind) "
+                "VALUES (?, ?, ?, NULL, ?, ?)",
+                (item.id, json.dumps(item.to_dict()), PENDING, int(time.time()), kind),
             )
-        return intent.id
+        return item.id
 
     def get(self, request_id: str) -> Optional[Request]:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT intent_json, status, signed_json, created_at FROM approvals WHERE id = ?",
-                (request_id,),
-            ).fetchone()
-        return None if row is None else _to_request(row)
+        rows = self._select("WHERE id = ?", (request_id,))
+        return rows[0] if rows else None
 
     def pending(self) -> list[Request]:
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT intent_json, status, signed_json, created_at FROM approvals "
-                "WHERE status = ? ORDER BY created_at",
-                (PENDING,),
-            ).fetchall()
-        return [_to_request(r) for r in rows]
+        return self._select("WHERE status = ? ORDER BY created_at", (PENDING,))
 
-    def approve(self, signed: SignedIntent) -> None:
-        self._decide(signed.intent.id, APPROVED, signed.to_json())
+    def approve(self, signed: SignedIntent | SignedMandate) -> None:
+        self._decide(signed.id, APPROVED, signed.to_json())
 
     def reject(self, request_id: str) -> None:
         self._decide(request_id, REJECTED, None)
@@ -86,16 +98,19 @@ class ApprovalQueue:
         if cursor.rowcount != 1:
             raise KeyError(f"no pending request {request_id}")
 
-
-def _intent_json(intent: Intent) -> str:
-    return json.dumps(intent.to_dict())
+    def _select(self, where: str, args: tuple) -> list[Request]:
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT kind, intent_json, status, signed_json, created_at FROM approvals {where}", args
+            ).fetchall()
+        return [_to_request(r) for r in rows]
 
 
 def _to_request(row) -> Request:
-    intent_json, status, signed_json, created_at = row
-    return Request(
-        intent=Intent.from_dict(json.loads(intent_json)),
-        status=status,
-        signed=SignedIntent.from_json(signed_json) if signed_json else None,
-        created_at=created_at,
-    )
+    kind, item_json, status, signed_json, created_at = row
+    data = json.loads(item_json)
+    if kind == MANDATE:
+        signed = SignedMandate.from_json(signed_json) if signed_json else None
+        return Request(kind, None, Mandate.from_dict(data), status, signed, created_at)
+    signed = SignedIntent.from_json(signed_json) if signed_json else None
+    return Request(kind, Intent.from_dict(data), None, status, signed, created_at)

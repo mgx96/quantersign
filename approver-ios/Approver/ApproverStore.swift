@@ -13,7 +13,7 @@ final class ApproverStore {
     enum Phase: Equatable { case unpaired, waitingForConfirmation, paired }
 
     private(set) var phase: Phase = .unpaired
-    private(set) var requests: [PendingIntent] = []
+    private(set) var requests: [ApprovalItem] = []
     private(set) var keyID: String?
     private(set) var isHardwareBacked = false
     var message: String?
@@ -152,8 +152,9 @@ final class ApproverStore {
             case .paired:
                 let fresh = try await relay.pending()
                 // Anything the phone cannot read with certainty is left out, never shown half-parsed.
-                requests = fresh.compactMap { try? PendingIntent(canonical: Array($0.intent), claimedID: $0.id) }
-                    .filter { $0.secondsLeft() > 0 }
+                requests = fresh
+                    .compactMap { try? ApprovalItem(kind: $0.kind, canonical: Array($0.payload), claimedID: $0.id) }
+                    .filter { ($0.value.decisionSecondsLeft(now: Date()) ?? 1) > 0 }
                 if message?.hasPrefix("Cannot reach") == true { message = nil }
             }
         } catch RelayError.server(401, _) where phase == .paired {
@@ -166,15 +167,14 @@ final class ApproverStore {
 
     // MARK: Deciding
 
-    func approve(_ intent: PendingIntent) async -> Bool {
+    func approve(_ item: any Approvable) async -> Bool {
         guard let signer, let relay else { return false }
         busy = true
         defer { busy = false }
         do {
-            let summary = intent.displayRows.map(\.value).joined(separator: " to ")
-            let signature = try await signer.sign(intent.messageToSign, reason: "Approve \(summary)")
-            try await relay.approve(id: intent.id, signature: signature)
-            requests.removeAll { $0.id == intent.id }
+            let signature = try await signer.sign(item.messageToSign, reason: item.signingReason)
+            try await relay.approve(id: item.id, signature: signature)
+            requests.removeAll { $0.id == item.id }
             return true
         } catch {
             message = "Not approved: \(error.localizedDescription)"
@@ -182,11 +182,11 @@ final class ApproverStore {
         }
     }
 
-    func reject(_ intent: PendingIntent) async {
+    func reject(_ item: any Approvable) async {
         guard let relay else { return }
         do {
-            try await relay.reject(id: intent.id)
-            requests.removeAll { $0.id == intent.id }
+            try await relay.reject(id: item.id)
+            requests.removeAll { $0.id == item.id }
         } catch {
             message = "Could not reject: \(error)"
         }

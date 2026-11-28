@@ -10,11 +10,16 @@ struct RequestsView: View {
                     Text("Nothing to approve. When an agent asks to act for you, the request appears here.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(store.requests) { intent in
-                    NavigationLink(value: intent.id) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(intent.displayRows.first?.value ?? intent.action).font(.headline)
-                            Text(intent.action).font(.caption).foregroundStyle(.secondary)
+                ForEach(store.requests) { item in
+                    NavigationLink(value: item.id) {
+                        HStack(spacing: 12) {
+                            Image(systemName: item.value.isStanding ? "infinity.circle" : "arrow.up.right.circle")
+                                .font(.title2)
+                                .foregroundStyle(item.value.isStanding ? Color.orange : Color.accentColor)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.value.title).font(.headline)
+                                Text(item.value.subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.vertical, 4)
                     }
@@ -30,8 +35,8 @@ struct RequestsView: View {
         .defaultScrollAnchor(.top)
         .navigationTitle("Approvals")
         .navigationDestination(for: String.self) { id in
-            if let intent = store.requests.first(where: { $0.id == id }) {
-                RequestDetailView(intent: intent)
+            if let item = store.requests.first(where: { $0.id == id }) {
+                RequestDetailView(item: item.value)
             } else {
                 ContentUnavailableView("Already handled or expired", systemImage: "clock")
             }
@@ -43,44 +48,52 @@ struct RequestsView: View {
 struct RequestDetailView: View {
     @Environment(ApproverStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let intent: PendingIntent
+    let item: any Approvable
 
     var body: some View {
         List {
-            Section("Your agent wants to") {
-                LabeledContent("Action", value: intent.action)
-                ForEach(Array(intent.displayRows.enumerated()), id: \.offset) { _, row in
+            Section(item.isStanding ? "Standing permission" : "Your agent wants to") {
+                if let intent = item as? PendingIntent {
+                    LabeledContent("Action", value: intent.action)
+                }
+                ForEach(Array(item.displayRows.enumerated()), id: \.offset) { _, row in
                     LabeledContent(row.label) {
                         Text(row.value).font(.body.weight(.semibold)).textSelection(.enabled)
                     }
                 }
             }
-            if !intent.warnings.isEmpty {
+            if !item.warnings.isEmpty {
                 Section {
-                    ForEach(intent.warnings, id: \.self) { warning in
+                    ForEach(item.warnings, id: \.self) { warning in
                         Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                 }
             }
             Section("Details") {
-                LabeledContent("Only for", value: intent.audience)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let left = intent.secondsLeft(now: context.date)
-                    LabeledContent("Expires", value: left > 0 ? "in \(left) s" : "expired")
+                if let intent = item as? PendingIntent {
+                    LabeledContent("Only for", value: intent.audience)
                 }
-                LabeledContent("Request", value: intent.id).font(.caption.monospaced())
+                if item.decisionSecondsLeft(now: .now) != nil {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let left = item.decisionSecondsLeft(now: context.date) ?? 0
+                        LabeledContent("Expires", value: left > 0 ? "in \(left) s" : "expired")
+                    }
+                }
+                LabeledContent("Request", value: item.id).font(.caption.monospaced())
             }
             Section {
                 Button {
-                    Task { if await store.approve(intent) { dismiss() } }
+                    Task { if await store.approve(item) { dismiss() } }
                 } label: {
-                    Label("Approve with \(biometryName)", systemImage: biometryName == "Touch ID" ? "touchid" : "faceid")
+                    Label(item.isStanding ? "Allow with \(biometryName)" : "Approve with \(biometryName)",
+                          systemImage: biometryName == "Touch ID" ? "touchid" : "faceid")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(item.isStanding ? .orange : .accentColor)
                 .disabled(store.busy)
                 Button("Reject", role: .destructive) {
-                    Task { await store.reject(intent); dismiss() }
+                    Task { await store.reject(item); dismiss() }
                 }
                 .frame(maxWidth: .infinity)
             }

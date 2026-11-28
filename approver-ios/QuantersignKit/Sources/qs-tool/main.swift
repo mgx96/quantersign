@@ -2,7 +2,7 @@
 // Swift code and the Python code agree byte for byte.
 //
 //   qs-tool roundtrip   lines of base64 canonical JSON on stdin -> "ok" or "err ..." per line
-//   qs-tool sign        {"id": ..., "intent": base64} on stdin -> JSON with signature and display rows
+//   qs-tool sign        {"id": ..., "kind": "intent"|"mandate", <kind>: base64} on stdin -> JSON with signature and rows
 
 import Foundation
 import QuantersignKit
@@ -25,9 +25,10 @@ case "roundtrip":
     }
 case "sign":
     let input = try JSONSerialization.jsonObject(with: Data(readStdin().utf8)) as! [String: String]
-    let intent = try PendingIntent(canonical: Array(Data(base64Encoded: input["intent"]!)!), claimedID: input["id"]!)
+    let kind = input["kind"] ?? "intent"
+    let intent = try ApprovalItem(kind: kind, canonical: Array(Data(base64Encoded: input[kind]!)!), claimedID: input["id"]!).value
     let signer = try SoftwareSigner()
-    let signature = try await signer.sign(intent.messageToSign, reason: "test")
+    let signature = try await signer.sign(intent.messageToSign, reason: intent.signingReason)
     let output: [String: Any] = [
         "public_key": signer.publicKey.base64EncodedString(),
         "signature": signature.base64EncodedString(),

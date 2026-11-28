@@ -121,3 +121,41 @@ def test_swift_signature_goes_through_relay_to_gateway(qs_tool, tmp_path):
     executor = Executor("gw", CombinedTrust(TrustStore(), registry))
     executor.register("bank.transfer", lambda amount, currency, to: None)
     assert executor.verify(queue.get(intent.id).signed) == intent
+
+
+def test_phone_shows_and_signs_a_mandate(qs_tool):
+    from quantersign import SigningKey
+    from quantersign.devices import fingerprint
+    from quantersign.mandate import Mandate
+
+    agent = SigningKey.generate()
+    rules = {"bank.transfer": {
+        "params": {"to": {"one_of": ["City Power", "Acme Rentals"]}, "currency": {"equals": "USD"},
+                   "amount": {"min": 1, "max": 20000}},
+        "daily_budget": {"param": "amount", "max": 50000}}}
+    mandate = Mandate.create("demo-bank-gateway", rules, days=30, delegate=agent.as_delegate())
+    request = {"id": mandate.id, "kind": "mandate",
+               "mandate": base64.b64encode(canonical_bytes(mandate.to_dict())).decode()}
+    out = json.loads(subprocess.run([qs_tool, "sign"], input=json.dumps(request), capture_output=True,
+                                    text=True, check=True).stdout)
+
+    public_key = PublicKey("ML-DSA-65", base64.b64decode(out["public_key"]))
+    assert public_key.verify(mandate.signing_bytes(), base64.b64decode(out["signature"]))
+    rows = "\n".join(out["rows"])
+    assert "To: one of City Power, Acme Rentals" in rows
+    assert "Amount: at least $0.01 USD, at most $200.00 USD each" in rows
+    assert "Per day: at most $500.00 USD in total" in rows
+    assert fingerprint(agent.key_id) in rows
+    assert any("without asking you" in w for w in out["warnings"])
+
+
+def test_phone_flags_loose_mandates(qs_tool):
+    from quantersign.mandate import Mandate
+
+    loose = Mandate.create("gw", {"bank.transfer": {"params": {"to": {"any": True}, "amount": {"any": True}}}}, days=60)
+    request = {"id": loose.id, "kind": "mandate",
+               "mandate": base64.b64encode(canonical_bytes(loose.to_dict())).decode()}
+    out = json.loads(subprocess.run([qs_tool, "sign"], input=json.dumps(request), capture_output=True,
+                                    text=True, check=True).stdout)
+    warnings = " ".join(out["warnings"])
+    assert "more than a month" in warnings and "may be anything" in warnings and "no daily budget" in warnings

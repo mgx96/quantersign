@@ -16,6 +16,14 @@ class Reason(str, Enum):
     ACTION_NOT_ALLOWED = "action_not_allowed"  # the key may not authorize this action
     BAD_PARAMS = "bad_params"                  # parameters do not fit the action
     REPLAYED = "replayed"                      # this nonce was already used
+    BAD_MANDATE = "bad_mandate"                # mandate is malformed or its signature is wrong
+    MANDATE_EXPIRED = "mandate_expired"        # mandate is past its end date, or not yet valid
+    MANDATE_TOO_LONG = "mandate_too_long"      # mandate runs longer than this executor allows
+    MANDATE_REVOKED = "mandate_revoked"        # the user withdrew this mandate
+    OUTSIDE_MANDATE = "outside_mandate"        # the action does not fit the mandate's rules
+    BUDGET_EXCEEDED = "budget_exceeded"        # the mandate's daily budget would be exceeded
+    DELEGATE_MISMATCH = "delegate_mismatch"    # signed by an agent the mandate does not name
+    BAD_COUNTERSIGNATURE = "bad_countersignature"  # a hop's countersignature does not check out
 
 
 class Refused(Exception):
