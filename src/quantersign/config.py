@@ -84,10 +84,8 @@ class GatewayConfig:
         args = [str(resolve(a)) if a.endswith(".py") else a for a in up.get("args", [])]
         keys = [
             TrustedKeyConfig(k["name"], resolve(k["public_key_file"]), k.get("actions"))
-            for k in data["trusted_keys"]
+            for k in data.get("trusted_keys", [])
         ]
-        if not keys:
-            raise ValueError("trusted_keys must list at least one key")
         return cls(
             audience=data["audience"],
             trusted_keys=keys,

@@ -29,3 +29,17 @@ class TrustStore:
 
     def get(self, key_id: str) -> Optional[TrustedKey]:
         return self._keys.get(key_id)
+
+
+class CombinedTrust:
+    """Looks a key up in several places, for example a TrustStore and paired devices."""
+
+    def __init__(self, *sources):
+        self.sources = sources
+
+    def get(self, key_id: str) -> Optional[TrustedKey]:
+        for source in self.sources:
+            found = source.get(key_id)
+            if found is not None:
+                return found
+        return None

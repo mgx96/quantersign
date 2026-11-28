@@ -20,11 +20,12 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from .approvals import ApprovalQueue
 from .config import GatewayConfig
+from .devices import DeviceRegistry
 from .executor import Executor
 from .gateway import Gateway
 from .keys import PublicKey
 from .nonces import SqliteNonceStore
-from .trust import TrustStore
+from .trust import CombinedTrust, TrustStore
 
 TOKEN_ENV = "QUANTERSIGN_GATEWAY_TOKEN"
 TOKEN_FILE = "gateway.token"
@@ -45,7 +46,8 @@ async def open_gateway(config: GatewayConfig) -> AsyncIterator[Gateway]:
     config.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     executor = Executor(
         audience=config.audience,
-        trust=build_trust(config),
+        # Trust keys listed in the config file, plus phones paired with `quantersign pair`.
+        trust=CombinedTrust(build_trust(config), DeviceRegistry(str(config.state_dir / "devices.db"))),
         nonces=SqliteNonceStore(str(config.state_dir / "nonces.db")),
         max_lifetime_seconds=max(900, config.intent_ttl_seconds),
     )

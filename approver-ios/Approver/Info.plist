@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.mgx96.quantersign.approver.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>quantersign</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Quantersign talks to the relay on your computer to fetch requests for your approval.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID or Touch ID unlocks your signing key so you can approve what your AI agents want to do.</string>
+</dict>
+</plist>

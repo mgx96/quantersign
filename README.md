@@ -116,7 +116,32 @@ A cloud agent cannot reach `127.0.0.1` on your laptop. To use it from the cloud,
 Two rules make this safe:
 
 - **The agent must only reach the tool server through the gateway.** If it can call the bank directly, the gateway protects nothing.
-- **The signing key must live where the agent cannot reach it.** `quantersign approve` refuses to run without a real terminal, which stops an agent from running it, but on one laptop that is only a speed bump. The real boundary is a separate device, which is the next milestone.
+- **The signing key must live where the agent cannot reach it.** `quantersign approve` refuses to run without a real terminal, which stops an agent from running it, but on one laptop that is only a speed bump. The real boundary is the iPhone approver below.
+
+## The approver on your iPhone or Mac
+
+Your signing key should never sit on the same computer as the agent. The Quantersign Approver app keeps it on your phone, inside the Secure Enclave: a separate chip in the iPhone that creates the key, never lets it out (not even to the app), and only signs after Face ID. Apple's CryptoKit offers ML-DSA-65 there from iOS 26, so phones use ML-DSA-65 instead of ML-DSA-44.
+
+```
+  agent ---> gateway ---> bank
+               |
+          approval queue <--- relay <--- Wi-Fi ---> iPhone app (key in Secure Enclave, Face ID)
+```
+
+1. `quantersign relay` lets the phone reach the approval queue over your Wi-Fi.
+2. `quantersign pair` shows a QR code. Scan it with the iPhone Camera, and the app makes its key and sends the public key. Both screens then show a fingerprint. You confirm on the computer only if they match, which stops anyone else on your Wi-Fi from pairing their key with your code.
+3. When an agent asks for a guarded action, the phone shows it in plain words. Approve with Face ID, and the gateway runs it.
+
+**What you see is what you sign.** The phone receives the intent's exact bytes. It parses them, shows what it parsed, encodes that again with the same rules as the Python code, and signs only if the result is identical. It also refuses decimals, duplicate keys and anything else Python would not write, and warns when a name uses lookalike letters (a Cyrillic "С" in "City Power"). Tests feed the Swift code bytes made by Python and check that both agree byte for byte.
+
+**The relay is only a messenger.** It cannot approve anything: the gateway checks every signature against the phone's public key before acting.
+
+The same app runs on Apple silicon Macs (macOS 26 or later), with the key in the Mac's Secure Enclave and Touch ID instead of Face ID. On a Mac you paste the pairing link instead of scanning it. A phone is still the better approver: the key is equally safe on both, but the agent shares the Mac's screen and could try to show you something misleading, while it cannot touch your phone's screen.
+
+To run it, open `approver-ios/Approver.xcodeproj` in Xcode and pick a destination:
+- **My Mac:** press Run.
+- **Your iPhone (iOS 26 or later):** choose your Apple ID under Signing & Capabilities, connect the phone, and press Run.
+- **Simulator:** works too, but it has no Secure Enclave, so the app uses a software key there and says so on screen.
 
 ## Why ML-DSA-44 is the default
 
@@ -158,7 +183,12 @@ src/quantersign/
   config.py      the gateway TOML file
   cli.py         the quantersign command
   describe.py    shows an intent in plain words before you sign
-tests/           one test per attack, plus the gateway end to end over stdio and HTTP
+  devices.py     paired phones and pairing codes
+  relay.py       the Wi-Fi API the phone talks to
+approver-ios/
+  Approver/      the iPhone and Mac app (SwiftUI, Secure Enclave, Face ID / Touch ID)
+  QuantersignKit/  the app's core: canonical bytes, display, signing, relay client
+tests/           one test per attack, the gateway over stdio and HTTP, and Python vs Swift byte checks
 examples/        agent_demo.py, bank/ (demo bank server and gateway config)
 benchmarks/      sizes.py, speed.py
 experiments/     the first scripts from Milestones 1 and 2
@@ -180,6 +210,6 @@ liboqs must be installed (`brew install liboqs`). Quantersign finds Homebrew's c
 
 1. Core SDK: intents, signing, executor. Done.
 2. MCP gateway: wrap any agent's tools so calls without a valid signed intent are refused, with no change to the agent. Done.
-3. Approver on a separate device: a phone app or web page where the user sees and signs proposed intents, so the key never sits next to the agent.
+3. Approver on a separate device: an iPhone and Mac app with the key in the Secure Enclave and Face ID or Touch ID for every approval. The Mac version has paired for real; not yet run on a real iPhone.
 4. Delegation and countersignatures: the user signs a bounded mandate ("up to $500 per day to these payees"), agents countersign each hop for an audit trail.
 5. Website explaining the problem, the solution and the algorithm choice.

@@ -7,6 +7,10 @@
     quantersign gateway CONFIG      run the MCP gateway for local agents (stdio)
     quantersign gateway CONFIG --http   run it as a URL for cloud agents
     quantersign token               make the secret token HTTP agents must send
+    quantersign relay               let your phone reach the approval queue over Wi-Fi
+    quantersign pair                pair the Quantersign Approver app on your phone
+    quantersign devices             list paired phones
+    quantersign unpair KEY_ID       stop trusting a phone
 """
 
 import argparse
@@ -21,11 +25,14 @@ from .algorithms import DEFAULT_ALGORITHM, SUPPORTED_ALGORITHMS
 from .approvals import ApprovalQueue
 from .config import GatewayConfig, home_dir
 from .describe import describe
+from .devices import CONFIRMED, DeviceRegistry, fingerprint
 from .keys import SigningKey
 
 KEY_FILE = "device.key"
 PUBLIC_KEY_FILE = "device.pub.json"
 QUEUE_FILE = "approvals.db"
+DEVICES_FILE = "devices.db"
+RELAY_PORT = 8788
 
 
 def main(argv=None) -> int:
@@ -53,6 +60,18 @@ def main(argv=None) -> int:
     p = sub.add_parser("token", help="make the secret token for HTTP mode")
     p.add_argument("--force", action="store_true", help="replace an existing token")
 
+    p = sub.add_parser("relay", help="serve the approval queue to your phone over Wi-Fi")
+    p.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all, so the phone can reach it)")
+    p.add_argument("--port", type=int, default=RELAY_PORT)
+
+    p = sub.add_parser("pair", help="pair the phone approver app")
+    p.add_argument("--url", help="relay address the phone should use (default: this computer's Wi-Fi address)")
+
+    sub.add_parser("devices", help="list paired phones")
+
+    p = sub.add_parser("unpair", help="stop trusting a phone")
+    p.add_argument("key_id")
+
     args = parser.parse_args(argv)
     home = home_dir()
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -67,6 +86,16 @@ def main(argv=None) -> int:
         ApprovalQueue(str(home / QUEUE_FILE)).reject(args.id)
         print(f"Rejected {args.id}")
         return 0
+    if args.command == "relay":
+        return relay(home, args.host, args.port)
+    if args.command == "pair":
+        return pair(home, args.url)
+    if args.command == "devices":
+        return devices(home)
+    if args.command == "unpair":
+        ok = DeviceRegistry(str(home / DEVICES_FILE)).remove(args.key_id)
+        print("Removed." if ok else "No such device.")
+        return 0 if ok else 1
     if args.command == "token":
         return make_token(home, args.force)
     if args.command == "gateway":
@@ -157,6 +186,93 @@ def approve(home: Path, only_id: str | None) -> int:
                 queue.reject(intent.id)
                 print("Rejected.")
     return 0
+
+
+def relay(home: Path, host: str, port: int) -> int:
+    import uvicorn
+
+    from .relay import build_relay
+
+    app = build_relay(ApprovalQueue(str(home / QUEUE_FILE)), DeviceRegistry(str(home / DEVICES_FILE)))
+    print(f"Relay listening on port {port}. Phones on this Wi-Fi can reach it at {_lan_url(port)}")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+    return 0
+
+
+def pair(home: Path, url: str | None) -> int:
+    import segno
+
+    tty = _open_tty()
+    if tty is None:
+        print("quantersign pair needs a terminal. Run it yourself in a terminal window.", file=sys.stderr)
+        return 1
+    registry = DeviceRegistry(str(home / DEVICES_FILE))
+    code = registry.new_pairing_code()
+    from urllib.parse import urlencode
+
+    link = "quantersign://pair?" + urlencode({"relay": url or _lan_url(RELAY_PORT), "code": code})
+    print("Make sure `quantersign relay` is running, then scan this with the Quantersign Approver app:\n")
+    segno.make(link, error="m").terminal(compact=True)
+    print(f"\nOr paste this link into the app:\n{link}\n")
+    print("Waiting for the phone (10 minutes)...")
+    deadline = time.time() + 600
+    device = None
+    while time.time() < deadline:
+        device = registry.claimed_with(code)
+        if device is not None:
+            break
+        time.sleep(0.5)
+    if device is None:
+        print("No phone paired in time.")
+        return 1
+    with tty:
+        print(f"\nPhone \"{device.name}\" wants to pair with an {device.public_key.algorithm} key.")
+        print(f"Fingerprint: {fingerprint(device.key_id)}")
+        print("Does the phone show exactly the same fingerprint? [y/N] ", end="", flush=True)
+        if tty.readline().strip().lower() != "y":
+            registry.remove(device.key_id)
+            print("Not paired.")
+            return 1
+    registry.confirm(device.key_id)
+    print("Paired. The gateway now trusts approvals signed by this phone.")
+    return 0
+
+
+def devices(home: Path) -> int:
+    found = DeviceRegistry(str(home / DEVICES_FILE)).devices()
+    if not found:
+        print("No paired phones. Run `quantersign pair`.")
+    for d in found:
+        state = "trusted" if d.status == CONFIRMED else "waiting for confirmation"
+        print(f"{d.name}  {d.public_key.algorithm}  {state}\n  key id {d.key_id}")
+    return 0
+
+
+def _lan_url(port: int) -> str:
+    """This computer's address on the local network, as the phone would see it.
+
+    On a Mac this is its Bonjour name (for example malek-mac.local), which iOS
+    lets apps reach over plain HTTP on your home network.
+    """
+    import socket
+    import subprocess
+
+    if sys.platform == "darwin":
+        try:
+            name = subprocess.run(
+                ["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2
+            ).stdout.strip()
+            if name:
+                return f"http://{name}.local:{port}"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.168.0.1", 9))  # no packet is sent; this only picks the right network card
+            ip = s.getsockname()[0]
+        except OSError:
+            ip = "127.0.0.1"
+    return f"http://{ip}:{port}"
 
 
 def _open_tty():
